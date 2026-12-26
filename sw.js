@@ -1,6 +1,6 @@
 // Gör att appen startar utan täckning. Nätet används först, så uppdateringar syns direkt.
 // Kartbilder, rutter och sökningar går aldrig via den här cachen.
-const CACHE = 'ostkakan-3';
+const CACHE = 'ostkakan-4';
 const LEAFLET = 'https://unpkg.com/leaflet@1.9.4/dist/';
 const SHELL = ['./', 'style.css', 'app.js', 'geo.js', 'store.js', 'services.js', 'ui.js',
   'manifest.webmanifest', 'icons/mc-180.png', 'icons/mc-192.png', LEAFLET + 'leaflet.js', LEAFLET + 'leaflet.css'];

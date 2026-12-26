@@ -5,6 +5,7 @@ import { h, icon, action, stat, sheet, ask, toast } from './ui.js';
 
 const $ = id => document.getElementById(id);
 const DEFAULT_NAME = 'MC-tur';
+const VERSION = '4';                   // höj även CACHE i sw.js, så hämtar telefonen den nya versionen
 
 const S = {
   id: crypto.randomUUID(), name: DEFAULT_NAME, points: [], legs: [],
@@ -156,10 +157,11 @@ function locationError(err) {
     setFollow(false);
     toast('Ostkakan får inte använda din plats. Tillåt det i Inställningar → Integritet och säkerhet → Platstjänster.');
     if (S.ride) finishRecording();
-  } else {
+  } else if (S.ride || S.follow) {
     toast('Hittar ingen GPS-signal än');
   }
-  locationWaiters.forEach(done => done(null));
+  // Bara ett nej är slutgiltigt. "Ingen signal än" är vanligt precis i början, så då väntar vi vidare
+  if (err.code === 1 || watchId == null) locationWaiters.forEach(done => done(null));
 }
 
 /** Aktuell position, eller null om den inte går att få */
@@ -168,10 +170,12 @@ function whereAmI() {
   return new Promise(resolve => {
     const done = me => {
       clearTimeout(done.timer);
+      clearTimeout(limit);
       locationWaiters.delete(done);
       if (!S.ride && !S.follow && !locationWaiters.size) stopLocation();
       resolve(me);
     };
+    const limit = setTimeout(() => done(null), 60000);
     locationWaiters.add(done);
     startLocation();
   });
@@ -211,6 +215,7 @@ async function addDestination(lat, lon, name = null) {
   if (S.locating !== goal) return;     // ett nyare mål har tagit över
   S.locating = null;
   const waiting = S.points.some(p => p.id === goal) && !S.ride && !S.viewing;
+  if (!me && waiting && !denied) toast('Hittade inte din position. Tryck på kartan för nästa punkt.');
   if (!me || !waiting || g.distance([me.lat, me.lon], [lat, lon]) < 50) return render();
   const done = changePoints([{ id: crypto.randomUUID(), lat: me.lat, lon: me.lon, name: 'Start' }, ...S.points]);
   zoomToRoute();
@@ -336,6 +341,7 @@ async function shareGPX(name, content) {
 
 // ---------- Inspelning ----------
 
+let updates = null;                    // service workern, som håller koll på nya versioner
 let wakeLock = null, clock = null, unsaved = 0, startingLock = false;
 
 async function keepAwake() {
@@ -346,6 +352,10 @@ async function keepAwake() {
   startingLock = false;
 }
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    denied = false;                    // platsåtkomsten kan ha ändrats i Inställningar
+    updates?.update().catch(() => {});
+  }
   if (!S.ride) return;
   if (document.visibilityState === 'hidden') { saveRide(); return; }
   // iOS kan ha stoppat positionen medan appen låg i bakgrunden
@@ -571,6 +581,7 @@ function showMenu() {
         card(toggle('Undvik motorväg', 'avoidHighways'), toggle('Undvik betalvägar', 'avoidTolls')),
         h('div', { style: 'height:16px' }),
         card(item('trash', 'Rensa punkter', clearPoints, { disabled: !S.points.length, cls: '.danger' })),
+        h('p.small.muted', { style: 'text-align:center' }, `Ostkakan version ${VERSION}`),
       ]));
     },
   });
@@ -795,6 +806,25 @@ visualViewport?.addEventListener('resize', fitKeyboard);
 
 addEventListener('resize', placeCredits);
 
+/** Laddar om till en ny version, men bara när inget pågår */
+async function watchForUpdates() {
+  const sw = navigator.serviceWorker;
+  if (!sw) return;
+  const updating = !!sw.controller;
+  sw.addEventListener('controllerchange', () => {
+    if (updating && !S.points.length && !S.ride && !S.viewing && !document.querySelector('dialog')) location.reload();
+  });
+  try { updates = await sw.register('sw.js', { updateViaCache: 'none' }); } catch { /* appen fungerar ändå */ }
+}
+
+/** Visar trakten där du är vid start, om platsen redan är tillåten */
+async function showSurroundings() {
+  const permission = await navigator.permissions?.query({ name: 'geolocation' }).catch(() => null);
+  if (permission?.state !== 'granted') return;
+  const me = await whereAmI();
+  if (me && !S.points.length && !S.viewing && !S.ride) map.setView([me.lat, me.lon], 10);
+}
+
 async function start() {
   render();
   try {
@@ -805,15 +835,14 @@ async function start() {
   S.routes.sort((a, b) => b.updated - a.updated);
   S.rides.sort((a, b) => b.start - a.start);
   navigator.storage?.persist?.();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  watchForUpdates();
 
   // En inspelning som avbröts, t.ex. för att iOS stängde appen i bakgrunden
   const interrupted = S.rides.find(r => r.active);
   S.rides = S.rides.filter(r => !r.active);
-  if (S.routes[0] && !S.points.length) openRoute(S.routes[0]);
   if (interrupted) {
     const resume = await ask({ title: 'Inspelningen avbröts', text: `”${interrupted.name}” är sparad fram till avbrottet. Vill du fortsätta på samma tur?`, ok: 'Fortsätt spela in', cancel: 'Avsluta och spara' });
     if (resume) beginRecording(interrupted); else keepRide(interrupted);
-  }
+  } else showSurroundings();
 }
 start();
