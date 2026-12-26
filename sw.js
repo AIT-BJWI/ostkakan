@@ -1,9 +1,9 @@
 // Gör att appen startar utan täckning. Nätet används först, så uppdateringar syns direkt.
 // Kartbilder, rutter och sökningar går aldrig via den här cachen.
-const CACHE = 'ostkakan-2';
+const CACHE = 'ostkakan-3';
 const LEAFLET = 'https://unpkg.com/leaflet@1.9.4/dist/';
 const SHELL = ['./', 'style.css', 'app.js', 'geo.js', 'store.js', 'services.js', 'ui.js',
-  'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon.svg', LEAFLET + 'leaflet.js', LEAFLET + 'leaflet.css'];
+  'manifest.webmanifest', 'icons/mc-180.png', 'icons/mc-192.png', LEAFLET + 'leaflet.js', LEAFLET + 'leaflet.css'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(url => new Request(url, { cache: 'reload' })))).then(() => self.skipWaiting()));
