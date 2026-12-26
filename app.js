@@ -14,6 +14,7 @@ const S = {
   viewing: null,                       // sparad inspelning som visas
   ride: null, speed: 0,                // inspelning som pågår
   me: null, follow: false,
+  locating: null,                      // målet som väntar på att din position blir startpunkt
 };
 let generation = 0;
 
@@ -111,14 +112,14 @@ map.on('click', e => {
   tapTimer = setTimeout(() => {
     tapTimer = null;
     if (S.selected) { S.selected = null; render(); }
-    else if (!S.ride && !S.viewing) addPoint(e.latlng.lat, e.latlng.wrap().lng);
+    else if (!S.ride && !S.viewing) addDestination(e.latlng.lat, e.latlng.wrap().lng);
   }, 260);
 });
 map.on('dragstart', () => setFollow(false));
 
 // ---------- Position ----------
 
-let watchId = null;
+let watchId = null, denied = false;
 const locationWaiters = new Set();
 
 function startLocation() {
@@ -133,19 +134,24 @@ function stopLocation() {
 }
 
 function onPosition({ coords, timestamp }) {
-  S.me = { lat: coords.latitude, lon: coords.longitude, time: Date.now() };
+  S.me = { lat: coords.latitude, lon: coords.longitude, accuracy: coords.accuracy, time: Date.now() };
+  denied = false;
   const at = [S.me.lat, S.me.lon];
   if (!meMarker) {
     meMarker = L.marker(at, { icon: L.divIcon({ html: '<b></b>', className: 'pin me', iconSize: [24, 24] }), interactive: false, zIndexOffset: 1000 }).addTo(map);
   } else meMarker.setLatLng(at);
   if (S.ride) recordPosition(coords, timestamp);
   if (S.follow) map.setView(at, Math.max(map.getZoom(), S.ride ? 15 : 13));
-  locationWaiters.forEach(done => done(S.me));
-  locationWaiters.clear();
+  // Första positionen kan vara en grov gissning, vänta en stund på en bättre
+  locationWaiters.forEach(done => {
+    if (coords.accuracy <= 100) done(S.me);
+    else done.timer ??= setTimeout(() => done(S.me), 6000);
+  });
 }
 
 function locationError(err) {
   if (err.code === 1) {
+    denied = true;
     stopLocation();
     setFollow(false);
     toast('Ostkakan får inte använda din plats. Tillåt det i Inställningar → Integritet och säkerhet → Platstjänster.');
@@ -154,13 +160,21 @@ function locationError(err) {
     toast('Hittar ingen GPS-signal än');
   }
   locationWaiters.forEach(done => done(null));
-  locationWaiters.clear();
 }
 
 /** Aktuell position, eller null om den inte går att få */
 function whereAmI() {
-  if (S.me && Date.now() - S.me.time < 30000) return Promise.resolve(S.me);
-  return new Promise(resolve => { locationWaiters.add(resolve); startLocation(); });
+  if (S.me && S.me.accuracy <= 100 && Date.now() - S.me.time < 30000) return Promise.resolve(S.me);
+  return new Promise(resolve => {
+    const done = me => {
+      clearTimeout(done.timer);
+      locationWaiters.delete(done);
+      if (!S.ride && !S.follow && !locationWaiters.size) stopLocation();
+      resolve(me);
+    };
+    locationWaiters.add(done);
+    startLocation();
+  });
 }
 
 function setFollow(on) {
@@ -184,6 +198,24 @@ async function changePoints(points) {
   await recalculate();
 }
 const addPoint = (lat, lon, name = null) => changePoints([...S.points, { id: crypto.randomUUID(), lat, lon, name }]);
+
+/** Första punkten i en tom tur blir målet, och rutten börjar där du är */
+async function addDestination(lat, lon, name = null) {
+  const empty = !S.points.length;
+  const adding = addPoint(lat, lon, name);
+  if (!empty || denied) return adding;
+  const goal = S.points[0].id;
+  S.locating = goal;
+  render();
+  const me = await whereAmI();
+  if (S.locating !== goal) return;     // ett nyare mål har tagit över
+  S.locating = null;
+  const waiting = S.points.some(p => p.id === goal) && !S.ride && !S.viewing;
+  if (!me || !waiting || g.distance([me.lat, me.lon], [lat, lon]) < 50) return render();
+  const done = changePoints([{ id: crypto.randomUUID(), lat: me.lat, lon: me.lon, name: 'Start' }, ...S.points]);
+  zoomToRoute();
+  await done;
+}
 
 async function recalculate() {
   const mine = ++generation;
@@ -449,10 +481,11 @@ new ResizeObserver(placeCredits).observe($('panel'));
 
 function planningPanel() {
   const i = S.points.findIndex(p => p.id === S.selected);
-  const summary = S.busy ? h('span.row.muted', null, h('span.spin'), 'Räknar fram vägen')
+  const summary = S.locating && S.points.length ? h('span.row.muted', null, h('span.spin'), 'Hämtar din position')
+    : S.busy ? h('span.row.muted', null, h('span.spin'), 'Räknar fram vägen')
     : S.legs.length ? h('span.num', { style: 'white-space:nowrap' }, h('b', null, g.km(totalDistance(), 0)), ` · ${g.durationText(totalTime())}`)
     : S.error ? h('span.danger', null, S.error)
-    : h('span.muted', null, S.points.length ? 'Lägg till en punkt till' : 'Tryck på kartan för att lägga till punkter');
+    : h('span.muted', null, S.points.length ? 'Lägg till en punkt till' : 'Tryck på kartan dit du vill åka');
   const avoids = [S.avoidHighways && 'motorväg', S.avoidTolls && 'betalväg'].filter(Boolean);
   return [
     h('div.row', { style: 'min-height:26px' }, h('div.grow', null, summary),
@@ -565,7 +598,7 @@ function showSearch() {
       const places = await searchPlaces(query, map.getCenter(), mine.signal);
       if (mine !== controller) return;
       results.replaceChildren(places.length ? h('div.card', null, places.map(p =>
-        h('button.item', { onclick: async () => { dialog.close(); await addPoint(p.lat, p.lon, p.name); zoomToRoute(); } },
+        h('button.item', { onclick: async () => { dialog.close(); const added = addDestination(p.lat, p.lon, p.name); zoomToRoute(); await added; zoomToRoute(); } },
           h('span.grow', null, h('div', null, p.name), h('div.small.muted', null, p.detail)), icon('plus'))))
         : hint('Inga träffar', 'Prova ett annat namn eller lägg till orten.'));
     } catch {
@@ -613,7 +646,7 @@ function showPoints() {
             if (me) await update(dialog, [...S.points, { id: crypto.randomUUID(), lat: me.lat, lon: me.lon, name: 'Min position' }]);
             else if (dialog.open) dialog.refresh();
           } }, icon('locate'), 'Min position')),
-        h('p.small.muted', { style: 'margin:10px 4px' }, 'Nya punkter hamnar sist. Dra i handtaget för att flytta dem. Du kan också trycka på kartan.'));
+        h('p.small.muted', { style: 'margin:10px 4px' }, 'Nya punkter hamnar sist. Dra i handtaget för att flytta dem. Du kan också trycka på kartan. Är turen tom börjar den där du är.'));
     },
     onclose: () => { if (S.points.length) zoomToRoute(); },
   });
