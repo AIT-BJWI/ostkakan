@@ -62,3 +62,23 @@ test('snittet blir inte för högt efter ett GPS-uppehåll', () => {
   assert.equal(r.points.length, 5);
   assert.ok(Math.abs(g.averageSpeed(r) - 22.2) < 0.3);
 });
+
+test('delningslänk: tur in och ut, även inne i ett meddelande', () => {
+  const tour = { name: 'Åsnen & räksmörgås 🏍️', points: [{ lat: 57.186, lon: 14.04, name: 'Start' }, { lat: 57.65321, lon: 14.69, name: null }], avoidHighways: true, avoidTolls: false };
+  const link = g.tourLink('https://x.se/ostkakan/', tour);
+  assert.match(link, /^https:\/\/x\.se\/ostkakan\/#tur=[\w-]+$/);
+  assert.deepEqual(g.readTourLink(`Kolla! ${link} Ses 10?`), tour);
+});
+
+test('delningslänk: trasigt och skadligt innehåll avvisas', () => {
+  const bad = d => 'x#tur=' + Buffer.from(JSON.stringify(d)).toString('base64url');
+  for (const t of ['', null, 'https://x.se', 'x#tur=abc', bad({ v: 2, p: [[1, 1]] }), bad({ v: 1, p: [] }), bad({ v: 1, p: [[999, 1]] }), bad({ v: 1, p: [['a', 1]] }), bad({ v: 1, p: Array(201).fill([1, 1]) }), bad(null)])
+    assert.equal(g.readTourLink(t), null);
+});
+
+test('startpunkten kan utelämnas, i rundturer även målet', () => {
+  const [a, b, c] = [{ lat: 57, lon: 14 }, { lat: 57.3, lon: 14 }, { lat: 57.4, lon: 14.2 }];
+  assert.deepEqual(g.withoutStart([a, b, c]), { points: [b, c], loop: false });
+  assert.deepEqual(g.withoutStart([a, b, c, { lat: 57.001, lon: 14 }]), { points: [b, c], loop: true });
+  assert.deepEqual(g.withoutStart([a, b]).points, [b]);
+});

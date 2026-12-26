@@ -76,10 +76,10 @@ export function sheet({ title, left, right = 'Stäng', tall = false, render, onc
 }
 
 /** Fråga med knappar. Ger knappens värde (eller texten om input används), annars null. */
-export function ask({ title, text, input, ok, danger = false, cancel = 'Avbryt' }) {
+export function ask({ title, text, input, ok, danger = false, cancel = 'Avbryt', maxLength = 80 }) {
   return new Promise(resolve => {
     let answer = null;
-    const field = input == null ? null : h('input', { value: input, 'aria-label': title, maxLength: 80, enterKeyHint: 'done' });
+    const field = input == null ? null : h('input', { value: input, 'aria-label': title, maxLength: Math.max(maxLength, input.length), enterKeyHint: 'done' });
     const form = h('form', { onsubmit: e => { e.preventDefault(); answer = field ? field.value.trim() || null : true; dialog.close(); } },
       field,
       h(`button.btn.${danger ? 'red' : 'primary'}`, { type: 'submit' }, ok),

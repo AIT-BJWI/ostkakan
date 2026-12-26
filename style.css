@@ -83,6 +83,7 @@ dialog.sheet.tall[open] { animation: fade .2s; }
 .head h2 { font-size: 17px; margin: 0; }
 .head > :last-child { justify-self: end; }
 .link { min-height: 48px; padding: 0 10px; color: var(--accent); }
+.link:focus-visible { outline-offset: -4px; border-radius: 12px; }
 .body { overflow-y: auto; overscroll-behavior: contain; padding: 4px 16px calc(20px + env(safe-area-inset-bottom)); flex: 1; }
 .body h3 { font-size: 14px; font-weight: 600; color: var(--muted); margin: 22px 4px 8px; }
 .card { background: var(--raised); border-radius: 14px; overflow: hidden; }

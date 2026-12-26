@@ -228,3 +228,40 @@ function segmentDistance(p, a, b) {
   const t = len2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2)) : 0;
   return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
 }
+
+// ---------- Delningslänk ----------
+// Hela turen ligger efter # i länken. Den delen skickas aldrig till webbservern.
+
+const TOUR_LINK = /#tur=([A-Za-z0-9_-]+)/;
+
+export function tourLink(base, { name, points, avoidHighways, avoidTolls }) {
+  const round = v => Math.round(v * 1e5) / 1e5;           // ungefär en meter
+  const data = { v: 1, n: name, u: [+avoidHighways, +avoidTolls], p: points.map(p => [round(p.lat), round(p.lon), ...(p.name ? [p.name] : [])]) };
+  const bytes = new TextEncoder().encode(JSON.stringify(data));
+  const text = btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
+  return `${base}#tur=${text.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+}
+
+/** Läser en tur ur en länk, eller ur ett helt meddelande med länken i. Null om det inte finns någon giltig tur. */
+export function readTourLink(text) {
+  try {
+    const code = TOUR_LINK.exec(text)[1].replace(/-/g, '+').replace(/_/g, '/');
+    const data = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(code), c => c.charCodeAt(0))));
+    const label = s => typeof s === 'string' && s.trim() ? s.trim().slice(0, 80) : null;
+    const valid = p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Math.abs(p[0]) <= 85 && Math.abs(p[1]) <= 180;
+    if (data.v !== 1 || !Array.isArray(data.p) || !data.p.length || data.p.length > 200 || !data.p.every(valid)) return null;
+    return {
+      name: label(data.n) ?? 'Delad tur',
+      points: data.p.map(p => ({ lat: p[0], lon: p[1], name: label(p[2]) })),
+      avoidHighways: !!data.u?.[0], avoidTolls: !!data.u?.[1],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Punkterna utan start, och utan mål om turen slutar där den började */
+export function withoutStart(points) {
+  const loop = points.length > 2 && distance([points[0].lat, points[0].lon], [points.at(-1).lat, points.at(-1).lon]) < 500;
+  return { points: points.slice(1, loop ? -1 : undefined), loop };
+}

@@ -5,7 +5,7 @@ import { h, icon, action, stat, sheet, ask, toast } from './ui.js';
 
 const $ = id => document.getElementById(id);
 const DEFAULT_NAME = 'MC-tur';
-const VERSION = '4';                   // höj även CACHE i sw.js, så hämtar telefonen den nya versionen
+const VERSION = '5';                   // höj även CACHE i sw.js, så hämtar telefonen den nya versionen
 
 const S = {
   id: crypto.randomUUID(), name: DEFAULT_NAME, points: [], legs: [],
@@ -339,6 +339,86 @@ async function shareGPX(name, content) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
+// ---------- Dela med länk ----------
+
+const appURL = location.origin + location.pathname;
+
+async function sendLink(points) {
+  const url = g.tourLink(appURL, { ...S, points });
+  if (navigator.share) {
+    try { await navigator.share({ title: S.name, url }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  copy(url);
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast('Länken är kopierad'); }
+  catch { ask({ title: 'Kopiera länken', input: text, ok: 'Klar', cancel: 'Stäng' }); }
+}
+
+/** Små val i ett ark. Knapparna kör direkt i trycket, annars nekar Safari delning och kopiering */
+function choose(title, text, options, right = 'Avbryt') {
+  sheet({
+    title, right,
+    render: (body, dialog) => body.replaceChildren(h('p.muted', { style: 'margin:4px 4px 14px' }, text),
+      h('div.card', null, options.map(([name, label, run]) =>
+        h('button.item', { onclick: () => { dialog.close(); run(); } }, icon(name), label)))),
+  });
+}
+
+function shareTour() {
+  const { points, loop } = g.withoutStart(S.points);
+  choose('Dela tur', 'Alla som får länken ser turens punkter. Börjar turen hemma hos dig kan du utelämna starten.', [
+    ['share', 'Dela hela turen', () => sendLink(S.points)],
+    ...(points.length ? [['share', loop ? 'Dela utan start och mål' : 'Dela utan startpunkt', () => sendLink(points)]] : []),
+  ]);
+}
+
+/** Öppnar en delad tur som en egen kopia */
+function openShared(tour) {
+  const same = r => r.name === tour.name && JSON.stringify(r.points) === JSON.stringify(tour.points);
+  const existing = S.routes.find(same);
+  if (existing) return openRoute(existing);
+  if (tour.points.length > 1) return openRoute({ ...tour, id: crypto.randomUUID() });
+  // Bara ett mål: rutten räknas från mottagarens egen position
+  const [goal] = tour.points;
+  Object.assign(S, { ...tour, id: crypto.randomUUID(), points: [], legs: [], selected: null, cleared: null, viewing: null });
+  drawRide();
+  map.setView([goal.lat, goal.lon], 11);
+  return addDestination(goal.lat, goal.lon, goal.name);
+}
+
+/** Tar hand om en delningslänk som appen öppnades med */
+function openFromAddress() {
+  if (!location.hash.startsWith('#tur=')) return false;
+  const link = location.href, tour = g.readTourLink(link);
+  if (S.ride) { toast('Avsluta inspelningen innan du öppnar en delad tur'); return false; }
+  history.replaceState(null, '', appURL);        // annars öppnas turen igen vid omladdning
+  if (!tour) { toast('Länken är trasig. Be om en ny.'); return false; }
+  openShared(tour);
+  if (navigator.standalone === false) {
+    // iOS öppnar länkar i Safari, som inte delar turer med appen på hemskärmen
+    choose(tour.name, 'Turen är öppnad i Safari. Har du Ostkakan på hemskärmen? Kopiera länken, öppna appen och välj Mina turer → Klistra in länk.', [
+      ['share', 'Kopiera länken till appen', () => copy(link)],
+    ], 'Visa turen');
+  }
+  return true;
+}
+addEventListener('hashchange', openFromAddress);
+
+async function pasteLink(dialog) {
+  let tour = null;
+  try { tour = g.readTourLink(await navigator.clipboard.readText()); } catch { /* nekad: klistra in för hand */ }
+  if (!tour) {
+    const text = await ask({ title: 'Klistra in länk', text: 'Håll fingret på fältet och välj Klistra in.', input: '', ok: 'Öppna turen', maxLength: 20000 });
+    if (!text) return;
+    tour = g.readTourLink(text);
+    if (!tour) return toast('Där fanns ingen tur. Kopiera hela länken och försök igen.');
+  }
+  dialog.close();
+  openShared(tour);
+}
+
 // ---------- Inspelning ----------
 
 let updates = null;                    // service workern, som håller koll på nya versioner
@@ -573,6 +653,7 @@ function showMenu() {
       ] : [
         card(item('plus', 'Ny tur', newRoute), item('pencil', 'Byt namn', rename),
           item('expand', 'Visa hela turen', zoomToRoute, { disabled: !S.points.length }),
+          item('share', 'Dela tur', shareTour, { disabled: S.points.length < 2 }),
           item('share', 'Exportera GPX', () => shareGPX(S.name, g.routeGPX(S.name, S.points, track())), { disabled: !S.legs.length })),
         h('h3', null, 'Öppna turen i'),
         card(item('map', 'Apple Kartor', () => openURL(g.appleMapsURL(S.points, S.avoidHighways, S.avoidTolls)), { disabled: few }),
@@ -727,7 +808,9 @@ function showTours(tab) {
       const note = S.ride && h('p.small.muted', null, 'Avsluta inspelningen för att öppna en annan tur.');
 
       if (tab === 'routes') {
-        body.replaceChildren(...[note, S.routes.length ? h('div.card', null, S.routes.map(r => row(r,
+        const paste = h('div.card', { style: 'margin-bottom:14px' },
+          h('button.item', { disabled: !!S.ride, onclick: () => pasteLink(dialog) }, icon('plus'), 'Klistra in länk till en delad tur'));
+        body.replaceChildren(...[note, paste, S.routes.length ? h('div.card', null, S.routes.map(r => row(r,
           `${r.distance ? `${g.km(r.distance, 0)} · ${g.durationText(r.duration)} · ` : ''}${r.points.length} punkter · ${shortDate(r.updated)}`,
           !S.viewing && r.id === S.id, openRoute, deleteRoute)))
           : empty('Inga planerade turer', 'Turer sparas automatiskt när de har minst två punkter.')].filter(Boolean));
@@ -843,6 +926,7 @@ async function start() {
   if (interrupted) {
     const resume = await ask({ title: 'Inspelningen avbröts', text: `”${interrupted.name}” är sparad fram till avbrottet. Vill du fortsätta på samma tur?`, ok: 'Fortsätt spela in', cancel: 'Avsluta och spara' });
     if (resume) beginRecording(interrupted); else keepRide(interrupted);
-  } else showSurroundings();
+  }
+  if (!openFromAddress() && !interrupted) showSurroundings();
 }
 start();
